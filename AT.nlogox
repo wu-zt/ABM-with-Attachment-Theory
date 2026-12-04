@@ -8,30 +8,67 @@ globals [
   disaster-radius
   epoch-ticks
   generation
-  deaths-by-burn         ; 因踩中火区灼伤致死人数
-  deaths-by-exhaustion   ; 因能量/焦虑代谢耗尽致死人数
+  deaths-by-burn         ; Number of deaths caused by thermal burns in hazard patches
+  deaths-by-exhaustion   ; Number of deaths caused by metabolic/anxiety energy exhaustion
+
+  ;; Unified core model constants (strictly aligned with paper parameter table)
+  r-base                 ; 5.0  Baseline visual detection radius
+  alpha-r                ; 3.0  Anxiety-driven visual scaling factor
+  r-soc                  ; 5.0  Local crowd social sensing radius
+  w-threat               ; 1.0  Threat evasion repulsive force weight
+  social-weight          ; 1.2  Local crowd social force weight
+  w-att                  ; 0.8  Kinship attachment attractive force weight
+  v-wander               ; 0.2  Baseline wandering movement speed
+  v-flee                 ; 0.6  Emergency fleeing movement speed
+  e-init                 ; 100  Initial metabolic energy reserve
+  c-basal                ; 0.2  Basal metabolic energy cost per tick
+  c-anxiety              ; 0.1  Anxiety stress arousal cost coefficient
+  gamma-flee             ; 1.5  Metabolic exertion multiplier during fleeing
+  r-safe                 ; 3.0  Safe-haven proximity buffering radius
+  beta-buffer            ; 0.5  Safe-haven anxiety cost buffering factor
+  delta-burn             ; 5.0  Thermal burn energy penalty per tick
+  sigma-mut              ; 0.1  Intergenerational uniform mutation range
 ]
 
-;; 定义亲属/照料连接
+;; Define undirected kinship / caregiving links
 undirected-link-breed [ kinships kinship ]
 
 turtles-own [
-  anxiety
-  avoidance
-  vision-radius
-  social-distance
-  energy
-  state
-  role              ; "adult" (照料者) 或 "child" (被照料者)
-  family-id         ; 所属家庭/集群编号
+  anxiety                ; Attachment anxiety A_i in [-1, 1]
+  avoidance              ; Attachment avoidance V_i in [-1, 1]
+  vision-radius          ; Threat detection radius R_i = r-base + alpha-r * anxiety
+  energy                 ; Current metabolic energy reserve E_i
+  state                  ; Behavioral state: "wandering" or "fleeing"
+  role                   ; Demographic role: "adult" or "child" (used solely to construct social network topologies)
+  family-id              ; Identifier of assigned family or clan cluster
 ]
 
 ;; =========================================
 ;; Setup & Initialization
 ;; =========================================
 
+to init-constants
+  set r-base 5.0
+  set alpha-r 3.0
+  set r-soc 5.0
+  set w-threat 1.0
+  set social-weight 1.2
+  set w-att 0.8
+  set v-wander 0.2
+  set v-flee 0.6
+  set e-init 100
+  set c-basal 0.2
+  set c-anxiety 0.1
+  set gamma-flee 1.5
+  set r-safe 3.0
+  set beta-buffer 0.5
+  set delta-burn 5.0
+  set sigma-mut 0.1
+end
+
 to setup
   clear-all
+  init-constants
   set generation 1
 
   create-turtles initial-pop [
@@ -46,6 +83,7 @@ to setup
   
   setup-social-network
   reset-epoch
+  update-link-visuals
   reset-ticks
 end
 
@@ -56,14 +94,14 @@ to setup-social-network
   ask turtles [
     ifelse random-float 1.0 < 0.3 [
       set role "child"
-      set size 1.0
+      set size 1.2
     ] [
       set role "adult"
-      set size 1.6
+      set size 1.5
     ]
   ]
 
-  ;; 模式 A: 传统乡村结构 (8人宗族大集群，多重照料)
+  ;; Pattern A: Traditional-Rural structure (8-agent extended clan clusters, redundant support)
   if society-type = "Traditional-Rural" [
     let cluster-id 0
     let cluster-size 8
@@ -82,7 +120,7 @@ to setup-social-network
     ]
   ]
 
-  ;; 模式 B: 现代城市核心家庭 (2成人 + 1儿童封闭单元)
+  ;; Pattern B: Modern-Urban structure (isolated nuclear family triads: 2 adults + 1 child)
   if society-type = "Modern-Urban" [
     let fam-id 0
     let unassigned-adults turtles with [role = "adult" and family-id = nobody]
@@ -110,7 +148,7 @@ to setup-social-network
     ]
   ]
 
-  ;; 模式 C: 留守/原子化结构 (照料者缺失，仅25%儿童有微弱邻近支持)
+  ;; Pattern C: Left-Behind structure (atomized network; only 25% of child nodes have sparse local support)
   if society-type = "Left-Behind" [
     ask turtles with [role = "child"] [
       if random-float 1.0 < 0.25 [
@@ -166,8 +204,8 @@ to clamp-genotype
 end
 
 to update-phenotypes
-  set vision-radius 5 + (anxiety * 3)
-  set energy 100
+  set vision-radius r-base + (anxiety * alpha-r)
+  set energy e-init
 
   if anxiety < 0 and avoidance < 0 [ set color green ]     ; Secure
   if anxiety < 0 and avoidance > 0 [ set color yellow ]    ; Dismissing-Avoidant
@@ -190,6 +228,7 @@ to go
     if any? turtles [
       setup-social-network
       reset-epoch
+      update-link-visuals
       set generation generation + 1
     ]
   ] [
@@ -204,9 +243,23 @@ to go
       ]
     ]
     
+    update-link-visuals
     set epoch-ticks epoch-ticks + 1
   ]
   tick
+end
+
+;; Visual optimization: highlight only active safe-haven buffering links (r <= 3) in cyan; dim distant links
+to update-link-visuals
+  ask kinships [
+    ifelse link-length <= r-safe [
+      set color cyan
+      set thickness 0.25
+    ] [
+      set color [180 180 180 45]
+      set thickness 0.05
+    ]
+  ]
 end
 
 ;; =========================================
@@ -223,7 +276,7 @@ to reset-epoch
   
   ask turtles [
     setxy random-xcor random-ycor
-    set energy 100
+    set energy e-init
     set state "wandering"
   ]
 end
@@ -292,7 +345,7 @@ end
 to move
   ifelse state = "wandering" [
     rt random-float 40 - 20
-    if can-move? 0.2 [ fd 0.2 ]
+    if can-move? v-wander [ fd v-wander ]
   ] [
     let force-x 0
     let force-y 0
@@ -305,13 +358,13 @@ to move
       let fire-dist distance threat
       
       if fire-dist > 0 [
-        set force-x fire-dx / fire-dist
-        set force-y fire-dy / fire-dist
+        set force-x fire-dx / fire-dist * w-threat
+        set force-y fire-dy / fire-dist * w-threat
       ]
     ]
     
     ; Vector 2: Social Force
-    let flockmates other turtles in-radius 5
+    let flockmates other turtles in-radius r-soc
     if any? flockmates [
       let center-x mean [xcor] of flockmates
       let center-y mean [ycor] of flockmates
@@ -323,7 +376,6 @@ to move
       if dist > 0 [
         let nx diff-x / dist
         let ny diff-y / dist
-        let social-weight 1.2
         set force-x force-x + (nx * avoidance * social-weight)
         set force-y force-y + (ny * avoidance * social-weight)
       ]
@@ -338,7 +390,7 @@ to move
       let kin-dist distance closest-kin
       
       if kin-dist > 1.0 [
-        let attach-weight (1.0 - avoidance) * 0.8
+        let attach-weight (1.0 - avoidance) * w-att
         set force-x force-x + ((kin-dx / kin-dist) * attach-weight)
         set force-y force-y + ((kin-dy / kin-dist) * attach-weight)
       ]
@@ -347,23 +399,23 @@ to move
     if force-x != 0 or force-y != 0 [
       facexy (xcor + force-x) (ycor + force-y)
     ]
-    if can-move? 0.6 [ fd 0.6 ]
+    if can-move? v-flee [ fd v-flee ]
   ]
 end
 
 to consume-energy
-  let metabolism 0.2
-  let anxiety-cost ((anxiety + 1) * 0.1)
-  let has-support-nearby any? (link-neighbors in-radius 3)
+  let metabolism c-basal
+  let anxiety-cost ((anxiety + 1) * c-anxiety)
+  let has-support-nearby any? (link-neighbors in-radius r-safe)
   
   if has-support-nearby [
-    set anxiety-cost anxiety-cost * 0.5
+    set anxiety-cost anxiety-cost * beta-buffer
   ]
   
   set metabolism metabolism + anxiety-cost
   
   if state = "fleeing" [
-    set metabolism metabolism * 1.5
+    set metabolism metabolism * gamma-flee
   ]
   set energy energy - metabolism
 end
@@ -375,7 +427,7 @@ to check-death
   ]
   
   if pcolor = red - 2 [
-    set energy energy - 5.0
+    set energy energy - delta-burn
     if energy <= 0 [
       set deaths-by-burn deaths-by-burn + 1
       die
@@ -399,8 +451,8 @@ to reproduce
     repeat offspring-needed [
       ask one-of turtles [
         hatch 1 [
-          set anxiety anxiety + (random-float 0.2 - 0.1)
-          set avoidance avoidance + (random-float 0.2 - 0.1)
+          set anxiety anxiety + (random-float (2 * sigma-mut) - sigma-mut)
+          set avoidance avoidance + (random-float (2 * sigma-mut) - sigma-mut)
           
           clamp-genotype
           update-phenotypes
@@ -411,41 +463,63 @@ to reproduce
 end
 
 ;; =========================================
-;; BehaviorSpace 防灭绝安全统计 Reporters
+;; Monitors & BehaviorSpace Reporters
 ;; =========================================
 
+;; RQ2 key metric: percentage of surviving agents currently receiving safe-haven buffering (r <= 3)
+to-report safe-buffered-pct
+  ifelse any? turtles [
+    let buffered-count count turtles with [any? link-neighbors in-radius r-safe]
+    report (buffered-count / count turtles) * 100
+  ] [
+    report 0
+  ]
+end
+
+;; RQ2 key metric: mean remaining metabolic energy of survivors
+to-report safe-mean-energy
+  ifelse any? turtles [ report mean [energy] of turtles ] [ report 0 ]
+end
+
+;; RQ3 key metric: population mean attachment anxiety of survivors
 to-report safe-mean-anxiety
   ifelse any? turtles [ report mean [anxiety] of turtles ] [ report 0 ]
 end
 
+;; RQ3 key metric: population mean attachment avoidance of survivors
 to-report safe-mean-avoidance
   ifelse any? turtles [ report mean [avoidance] of turtles ] [ report 0 ]
 end
 
+;; Population standard deviation of attachment anxiety among survivors
 to-report safe-sd-anxiety
   ifelse count turtles > 1 [ report standard-deviation [anxiety] of turtles ] [ report 0 ]
 end
 
+;; Population standard deviation of attachment avoidance among survivors
 to-report safe-sd-avoidance
   ifelse count turtles > 1 [ report standard-deviation [avoidance] of turtles ] [ report 0 ]
-end
-
-to-report safe-mean-energy
-  ifelse any? turtles [ report mean [energy] of turtles ] [ report 0 ]
 end]]></code>
   <widgets>
     <view x="955" wrappingAllowedX="false" y="45" frameRate="30.0" minPycor="-40" height="653" showTickCounter="true" patchSize="8.0" fontSize="10" wrappingAllowedY="false" width="653" tickCounterLabel="ticks" maxPycor="40" updateMode="0" maxPxcor="40" minPxcor="-40"></view>
-    <slider x="155" step="10" y="135" max="500" width="250" display="max_generations" height="50" min="0" direction="Horizontal" default="260.0" variable="max_generations"></slider>
-    <slider x="155" step="1" y="190" max="300" width="250" display="initial-pop" height="50" min="50" direction="Horizontal" default="110.0" variable="initial-pop"></slider>
-    <slider x="155" step="10" y="245" max="500" width="250" display="epoch-duration" height="50" min="100" direction="Horizontal" default="300.0" variable="epoch-duration"></slider>
-    <monitor x="65" precision="0" y="440" height="60" fontSize="11" width="100">epoch-ticks</monitor>
-    <monitor x="65" precision="0" y="505" height="60" fontSize="11" width="100">count turtles</monitor>
-    <monitor x="65" precision="0" y="375" height="60" fontSize="11" width="100">generation</monitor>
-    <monitor x="180" precision="0" y="375" height="60" fontSize="11" width="100" display="secure">count turtles with [color = green]</monitor>
-    <monitor x="180" precision="17" y="440" height="60" fontSize="11" width="100" display="fearful">count turtles with [color = red]</monitor>
-    <monitor x="180" precision="17" y="505" height="60" fontSize="11" width="100" display="avoidant">count turtles with [color = yellow]</monitor>
-    <monitor x="180" precision="17" y="570" height="60" fontSize="11" width="100" display="anxiety">count turtles with [color = blue]</monitor>
-    <plot x="445" autoPlotX="true" yMax="1.0" autoPlotY="true" yAxis="Avoidance" y="90" xMin="-1.0" height="410" legend="false" xMax="1.0" yMin="-1.0" width="425" xAxis="Anxiety" display="Attachment 2D Distribution">
+    <slider x="30" step="10" y="65" max="500" width="250" display="max_generations" height="50" min="0" direction="Horizontal" default="150.0" variable="max_generations"></slider>
+    <slider x="30" step="1" y="120" max="300" width="250" display="initial-pop" height="50" min="50" direction="Horizontal" default="150.0" variable="initial-pop"></slider>
+    <slider x="30" step="10" y="175" max="500" width="250" display="epoch-duration" height="50" min="100" direction="Horizontal" default="200.0" variable="epoch-duration"></slider>
+    <monitor x="300" precision="0" y="60" height="60" fontSize="11" width="100" display="secure">count turtles with [color = green]</monitor>
+    <monitor x="300" precision="17" y="125" height="60" fontSize="11" width="100" display="fearful">count turtles with [color = red]</monitor>
+    <monitor x="300" precision="17" y="190" height="60" fontSize="11" width="100" display="avoidant">count turtles with [color = yellow]</monitor>
+    <monitor x="300" precision="17" y="255" height="60" fontSize="11" width="100" display="anxiety">count turtles with [color = blue]</monitor>
+    <monitor x="300" precision="0" y="340" height="60" fontSize="11" width="100">generation</monitor>
+    <monitor x="300" precision="0" y="405" height="60" fontSize="11" width="100">epoch-ticks</monitor>
+    <monitor x="300" precision="0" y="470" height="60" fontSize="11" width="100">count turtles</monitor>
+    <chooser x="35" y="340" height="60" variable="init-mode" current="0" width="250" display="init-mode">
+      <choice type="string" value="Empirical-Real"></choice>
+      <choice type="string" value="Uniform-25%"></choice>
+    </chooser>
+    <button x="120" y="15" height="40" disableUntilTicks="false" forever="true" kind="Observer" width="55">go</button>
+    <button x="60" y="15" height="40" disableUntilTicks="false" forever="false" kind="Observer" width="55">setup
+</button>
+    <plot x="450" autoPlotX="true" yMax="1.0" autoPlotY="true" yAxis="Avoidance" y="60" xMin="-1.0" height="410" legend="false" xMax="1.0" yMin="-1.0" width="425" xAxis="Anxiety" display="Attachment 2D Distribution">
       <setup></setup>
       <update>clear-plot
 set-plot-background-color black</update>
@@ -457,25 +531,51 @@ set-plot-background-color black</update>
    ]</update>
       </pen>
     </plot>
-    <button x="155" y="40" height="40" disableUntilTicks="false" forever="false" kind="Observer" width="55">setup
-</button>
-    <button x="155" y="85" height="40" disableUntilTicks="false" forever="true" kind="Observer" width="55">go</button>
-    <chooser x="155" y="300" height="60" variable="disaster-type" current="0" width="250" display="disaster-type">
+    <chooser x="35" y="270" height="60" variable="disaster-type" current="3" width="250" display="disaster-type">
       <choice type="string" value="Expanding-Circle"></choice>
       <choice type="string" value="Sweeping-Wall"></choice>
       <choice type="string" value="Random-Outbreaks"></choice>
       <choice type="string" value="Shrinking-Zone"></choice>
     </chooser>
-    <chooser x="165" y="640" height="60" variable="init-mode" current="0" width="250" display="init-mode">
-      <choice type="string" value="Empirical-Real"></choice>
-      <choice type="string" value="Gaussian-Continuous"></choice>
-      <choice type="string" value="Uniform-25%"></choice>
-    </chooser>
-    <chooser x="455" y="635" height="60" variable="society-type" current="2" width="250" display="society-type">
+    <chooser x="35" y="410" height="60" variable="society-type" current="0" width="250" display="society-type">
       <choice type="string" value="Traditional-Rural"></choice>
       <choice type="string" value="Modern-Urban"></choice>
       <choice type="string" value="Left-Behind"></choice>
     </chooser>
+    <plot x="45" autoPlotX="true" yMax="150.0" autoPlotY="true" yAxis="Count" y="490" xMin="0.0" height="175" legend="false" xMax="80.0" yMin="0.0" width="230" xAxis="Generation" display="Phenotype Evolution">
+      <setup></setup>
+      <update></update>
+      <pen interval="1.0" mode="0" display="Secure" color="-14439633" legend="true">
+        <setup></setup>
+        <update>plotxy generation count turtles with [color = green]</update>
+      </pen>
+      <pen interval="1.0" mode="0" display="Preoccupied" color="-13345367" legend="true">
+        <setup></setup>
+        <update>plotxy generation count turtles with [color = blue]</update>
+      </pen>
+      <pen interval="1.0" mode="0" display="Dismissing" color="-1184463" legend="true">
+        <setup></setup>
+        <update>plotxy generation count turtles with [color = yellow]</update>
+      </pen>
+      <pen interval="1.0" mode="0" display="Fearful" color="-2674135" legend="true">
+        <setup></setup>
+        <update>plotxy generation count turtles with [color = red]</update>
+      </pen>
+    </plot>
+    <plot x="450" autoPlotX="true" yMax="100.0" autoPlotY="true" yAxis="Value/%" y="500" xMin="0.0" height="175" legend="false" xMax="200.0" yMin="0.0" width="230" xAxis="Ticks" display="Energy &amp; Safe-Haven Buffering">
+      <setup></setup>
+      <update></update>
+      <pen interval="1.0" mode="0" display="Mean-Energy" color="-955883" legend="true">
+        <setup></setup>
+        <update>plot safe-mean-energy</update>
+      </pen>
+      <pen interval="1.0" mode="0" display="Safe-Haven-Pct" color="-11221820" legend="true">
+        <setup></setup>
+        <update>plot safe-buffered-pct</update>
+      </pen>
+    </plot>
+    <monitor x="690" precision="1" y="500" height="60" fontSize="11" width="100" display="Safe Haven">safe-buffered-pct</monitor>
+    <monitor x="690" precision="1" y="570" height="60" fontSize="11" width="100" display="Mean Energy">safe-mean-energy</monitor>
   </widgets>
   <info>## WHAT IS IT?
 
